@@ -8,6 +8,7 @@ import com.fs.starfarer.api.campaign.SectorAPI
 import com.fs.starfarer.api.ui.UIComponentAPI
 import com.fs.starfarer.api.ui.UIPanelAPI
 import com.fs.starfarer.campaign.CampaignState
+import com.fs.starfarer.campaign.ui.trade.CargoStackView
 import com.fs.state.AppDriver
 import stopstackingme.uiframework.ReflectionUtils
 import java.awt.Color
@@ -76,7 +77,14 @@ class StackIconFlattener : EveryFrameScript {
     private fun coreUI(state: CampaignState, sector: SectorAPI): UIPanelAPI? {
         // Docked at a market, or looting a wreck: the core UI sits inside the encounter dialog.
         val dialog = ReflectionUtils.invoke(state, "getEncounterDialog")
-        if (dialog != null) return ReflectionUtils.invoke(dialog, "getCoreUI") as? UIPanelAPI
+        if (dialog != null) {
+            // The big screens without cargo tiles. A loot screen has a tab of its own, so anything
+            // that isn't one of these is searched.
+            // The tab is asked of the dialog's own core UI: the campaign's answer can be the screen
+            // under the dialog.
+            val core = ReflectionUtils.invoke(dialog, "getCoreUI") as? UIPanelAPI ?: return null
+            return if (ReflectionUtils.invoke(core, "getCurrentTabId") in NO_CARGO_TABS) null else core
+        }
 
         // Free-flying with a tab open. Only these two can show cargo tiles.
         val tab = sector.campaignUI?.currentCoreTab
@@ -91,16 +99,14 @@ class StackIconFlattener : EveryFrameScript {
             return // a tile's own children are its quantity and cost labels; nothing to do in there
         }
         if (node is UIPanelAPI) {
-            for (child in childrenOf(node)) flatten(child, depth + 1)
+            // The game's own public call: this runs for every panel on the screen, every frame.
+            for (child in node.childrenCopy2) flatten(child, depth + 1)
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun childrenOf(panel: UIPanelAPI): List<UIComponentAPI> =
-        (ReflectionUtils.invoke(panel, "getChildrenCopy") as? List<UIComponentAPI>) ?: emptyList()
-
     private fun flattenTile(view: UIComponentAPI) {
-        val stack = ReflectionUtils.invoke(view, "getStack") as? CargoStackAPI ?: return
+        val stack = (if (view is CargoStackView) view.stack else ReflectionUtils.invoke(view, "getStack"))
+            as? CargoStackAPI ?: return
         val flatten = when {
             stack.isWeaponStack -> SssSettings.flattenWeapons
             stack.isCrewStack || stack.isMarineStack -> SssSettings.flattenPersonnel
@@ -109,7 +115,8 @@ class StackIconFlattener : EveryFrameScript {
         // Writing the vanilla grey back when a setting is off makes the toggles live: tiles that are
         // already on screen go back to piling up as soon as the next frame draws.
         val target = if (flatten) INVISIBLE else VANILLA_ROW
-        for (field in rowColorFields(view)) {
+        val fields = rowFields.getOrPut(view.javaClass) { rowColorFields(view) }
+        for (field in fields) {
             if (field.get(view) !== target) field.set(view, target)
         }
     }
@@ -144,6 +151,8 @@ class StackIconFlattener : EveryFrameScript {
     companion object {
         private const val STACK_VIEW_CLASS = "com.fs.starfarer.campaign.ui.trade.CargoStackView"
 
+        private val NO_CARGO_TABS = setOf<Any?>(CoreUITabId.CHARACTER, CoreUITabId.FLEET, CoreUITabId.INTEL, CoreUITabId.MAP)
+
         /** Guards against a cycle in the tree; the real UI nests nowhere near this deep. */
         private const val MAX_DEPTH = 32
 
@@ -155,5 +164,8 @@ class StackIconFlattener : EveryFrameScript {
 
         /** Shared across script instances so a reload does not start the cache from scratch. */
         private val tileClasses = HashMap<Class<*>, Boolean>()
+
+        /** The two tint fields of each tile class, looked up once. */
+        private val rowFields = HashMap<Class<*>, List<ReflectionUtils.ReflectedField>>()
     }
 }
